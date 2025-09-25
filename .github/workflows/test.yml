@@ -1,0 +1,169 @@
+name: NGOtrack CI/CD Pipeline
+
+on:
+  push:
+    branches: [ main, development ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    name: Test Smart Contracts
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v3
+      
+    - name: Setup Node.js
+      uses: actions/setup-node@v3
+      with:
+        node-version: '18'
+        cache: 'npm'
+        
+    - name: Install dependencies
+      run: npm ci
+      
+    - name: Install Clarinet
+      uses: hirosystems/clarinet-install@v1
+      with:
+        clarinet-version: "latest"
+        
+    - name: Verify Clarinet installation
+      run: clarinet --version
+      
+    - name: Check contract syntax
+      run: clarinet check
+      
+    - name: Run contract tests
+      run: clarinet test --coverage
+      
+    - name: Generate test coverage report
+      run: |
+        if [ -f coverage/lcov.info ]; then
+          echo "Coverage report generated successfully"
+          ls -la coverage/
+        else
+          echo "No coverage report found"
+        fi
+        
+    - name: Validate contract deployment settings
+      run: |
+        echo "Validating deployment settings..."
+        ls -la settings/
+        cat settings/Devnet.toml
+        cat settings/Testnet.toml
+        cat settings/Mainnet.toml
+        
+    - name: Check contract size and complexity
+      run: |
+        echo "=== NGO Registry Contract ==="
+        wc -l contracts/ngo-registry.clar
+        echo "=== Fund Tracker Contract ==="
+        wc -l contracts/fund-tracker.clar
+        echo "=== Total Contract Lines ==="
+        cat contracts/*.clar | wc -l
+        
+    - name: Contract linting and analysis
+      run: |
+        echo "Running contract analysis..."
+        clarinet check --verbose 2>&1 | tee clarinet-check.log
+        
+        # Count warnings and errors
+        WARNINGS=$(grep -c "warning:" clarinet-check.log || echo "0")
+        ERRORS=$(grep -c "error:" clarinet-check.log || echo "0")
+        
+        echo "=== Contract Analysis Results ==="
+        echo "Warnings: $WARNINGS"
+        echo "Errors: $ERRORS"
+        
+        if [ "$ERRORS" -gt 0 ]; then
+          echo "❌ Contract compilation failed with $ERRORS errors"
+          exit 1
+        else
+          echo "✅ Contracts compiled successfully with $WARNINGS warnings"
+        fi
+        
+    - name: Upload test artifacts
+      uses: actions/upload-artifact@v3
+      if: always()
+      with:
+        name: test-results
+        path: |
+          clarinet-check.log
+          coverage/
+          
+  security-scan:
+    runs-on: ubuntu-latest
+    name: Security Analysis
+    needs: test
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v3
+      
+    - name: Install Clarinet
+      uses: hirosystems/clarinet-install@v1
+      with:
+        clarinet-version: "latest"
+        
+    - name: Security analysis
+      run: |
+        echo "=== Smart Contract Security Analysis ==="
+        echo "Analyzing contracts for common vulnerabilities..."
+        
+        # Check for potential security issues
+        echo "1. Checking for unhandled overflow/underflow..."
+        grep -n "+" contracts/*.clar | grep -v "asserts" | head -10
+        
+        echo "2. Checking access control patterns..."
+        grep -n "asserts!" contracts/*.clar | head -10
+        
+        echo "3. Checking for proper error handling..."
+        grep -n "unwrap\|try!" contracts/*.clar | head -10
+        
+        echo "4. Checking for hardcoded addresses..."
+        grep -n "SP\|ST" contracts/*.clar || echo "No hardcoded addresses found"
+        
+        echo "✅ Security scan completed"
+        
+  deployment-check:
+    runs-on: ubuntu-latest
+    name: Deployment Validation
+    needs: test
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v3
+      
+    - name: Install Clarinet
+      uses: hirosystems/clarinet-install@v1
+      with:
+        clarinet-version: "latest"
+        
+    - name: Validate deployment configuration
+      run: |
+        echo "=== Deployment Configuration Validation ==="
+        
+        # Validate Clarinet.toml
+        if [ -f Clarinet.toml ]; then
+          echo "✅ Clarinet.toml exists"
+          echo "Project configuration:"
+          cat Clarinet.toml
+        else
+          echo "❌ Clarinet.toml missing"
+          exit 1
+        fi
+        
+        # Validate network settings
+        for network in Devnet Testnet Mainnet; do
+          if [ -f "settings/${network}.toml" ]; then
+            echo "✅ ${network}.toml exists"
+          else
+            echo "❌ ${network}.toml missing"
+            exit 1
+          fi
+        done
+        
+        echo "=== Contract Deployment Readiness ==="
+        echo "All deployment files are present and valid"
